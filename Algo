@@ -1,0 +1,887 @@
+import os
+import json
+import re
+import pandas as pd
+import streamlit as st
+from google import genai
+from google.genai import types
+
+# ==============================================================================
+# 1. KONFIGURASI HALAMAN & GAYA VISUAL
+# ==============================================================================
+st.set_page_config(
+    page_title="AlgoMentor — Asisten Guru & Pemandu Murid Python",
+    page_icon="🧠",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Styling ringan agar tampilan bersih dan modern
+st.markdown(
+    """
+    <style>
+        .block-container { padding-top: 1.5rem; padding-bottom: 2rem; }
+        .tp-badge {
+            display: inline-block;
+            padding: 0.2rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            background-color: #eef2ff;
+            color: #4338ca;
+            border: 1px solid #c7d2fe;
+            margin-right: 0.35rem;
+        }
+        .card-box {
+            padding: 1rem 1.2rem;
+            border-radius: 0.75rem;
+            border: 1px solid #e2e8f0;
+            background-color: #ffffff;
+            margin-bottom: 0.85rem;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# ==============================================================================
+# 2. INISIALISASI SESSION STATE (DATA SOAL, KASUS BUG & REKAP MISKONSEPSI)
+# ==============================================================================
+def init_session_state():
+    """Menyiapkan data awal agar aplikasi langsung interaktif meski tanpa API key."""
+    if "soal_set" not in st.session_state:
+        st.session_state.soal_set = [
+            {
+                "level": "Level 1 — Dasar (TP.1 & TP.2)",
+                "judul": "Algoritma & Program Diskon Jajan Kantin",
+                "deskripsi": (
+                    "(TP.1) Tuliskan langkah pseudocode singkat, lalu (TP.2) buatlah program Python "
+                    "yang menerima input total belanja (`total`). Jika total belanja >= 50000, berikan "
+                    "diskon 10% dan cetak harga akhir. Jika kurang, cetak total belanja tanpa diskon."
+                ),
+                "kunci": (
+                    "# Pseudocode: INPUT total -> JIKA total >= 50000 MAKA bayar = total * 0.9 "
+                    "SELAIN ITU bayar = total -> CETAK bayar\n"
+                    "total = int(input('Total: '))\n"
+                    "if total >= 50000:\n"
+                    "    bayar = total - (total * 0.10)\n"
+                    "else:\n"
+                    "    bayar = total\n"
+                    "print(bayar)"
+                ),
+                "rubrik": (
+                    "1. Pseudocode alur percabangan runtut [TP.1] (25%)\n"
+                    "2. Konversi input ke int/float & kondisi >= 50000 tepat [TP.2] (45%)\n"
+                    "3. Perhitungan diskon 10% dan output akurat (30%)"
+                ),
+            },
+            {
+                "level": "Level 2 — Menengah (TP.2)",
+                "judul": "Voucher Makan Siang Bertingkat",
+                "deskripsi": (
+                    "(TP.2) Kantin memberikan diskon bertingkat: belanja >= 100000 mendapat diskon 20%, "
+                    "belanja 50000 s.d. 99999 mendapat diskon 10%, dan di bawah 50000 tidak mendapat diskon. "
+                    "Cetak kategori voucher dan total yang harus dibayar."
+                ),
+                "kunci": (
+                    "total = int(input('Total: '))\n"
+                    "if total >= 100000:\n"
+                    "    diskon = 0.20\n"
+                    "elif total >= 50000:\n"
+                    "    diskon = 0.10\n"
+                    "else:\n"
+                    "    diskon = 0\n"
+                    "print('Bayar:', total * (1 - diskon))"
+                ),
+                "rubrik": (
+                    "1. Urutan evaluasi kondisi dari batas tertinggi ke terendah [TP.2] (40%)\n"
+                    "2. Penggunaan elif yang efisien tanpa tumpang tindih (30%)\n"
+                    "3. Output kategori dan nominal akhir sesuai (30%)"
+                ),
+            },
+            {
+                "level": "Level 3 — Tantangan (TP.2 & TP.3)",
+                "judul": "Rekap Transaksi Harian Kantin dengan List",
+                "deskripsi": (
+                    "(TP.3) Simpan daftar 5 nominal transaksi kantin ke dalam sebuah `list`, misalnya "
+                    "`[45000, 60000, 120000, 30000, 75000]`. Gunakan perulangan untuk menghitung total "
+                    "pemasukan, rata-rata transaksi, transaksi terbesar, serta jumlah transaksi yang mendapat diskon (>= 50000)."
+                ),
+                "kunci": (
+                    "transaksi = [45000, 60000, 120000, 30000, 75000]\n"
+                    "total = 0\n"
+                    "terbesar = transaksi[0]\n"
+                    "dapat_diskon = 0\n"
+                    "for t in transaksi:\n"
+                    "    total += t\n"
+                    "    if t > terbesar:\n"
+                    "        terbesar = t\n"
+                    "    if t >= 50000:\n"
+                    "        dapat_diskon += 1\n"
+                    "print('Total:', total, 'Rata-rata:', total/len(transaksi), 'Max:', terbesar, 'Diskon:', dapat_diskon)"
+                ),
+                "rubrik": (
+                    "1. Inisialisasi dan penelusuran list dengan loop [TP.3] (40%)\n"
+                    "2. Akumulasi jumlah, rata-rata, dan nilai terbesar akurat [TP.3] (35%)\n"
+                    "3. Pencacahan syarat percabangan di dalam loop [TP.2] (25%)"
+                ),
+            },
+        ]
+
+    if "misconception_logs" not in st.session_state:
+        st.session_state.misconception_logs = [
+            {
+                "murid": "Alya Zahra",
+                "tp": "TP.2 & TP.4",
+                "soal": "Diskon Jajan Kantin",
+                "kategori": "Tipe Data Input (str vs int)",
+                "kode": 'total = input("Total: ")\nif total >= 50000:',
+                "diagnosis": "Membandingkan string hasil input() langsung dengan integer 50000 sehingga memicu TypeError.",
+                "rekomendasi": "Remedial TP.2: Latih konversi int(input()) & pengecekan type().",
+            },
+            {
+                "murid": "Dimas Saputra",
+                "tp": "TP.2",
+                "soal": "Diskon Jajan Kantin",
+                "kategori": "Tipe Data Input (str vs int)",
+                "kode": "belanja = input()\ndiskon = belanja * 0.1",
+                "diagnosis": "Mengalikan string input dengan float 0.1 karena lupa melakukan type casting.",
+                "rekomendasi": "Remedial TP.2: Berikan latihan konversi eksplisit input numerik.",
+            },
+            {
+                "murid": "Nadia Putri",
+                "tp": "TP.1 & TP.2",
+                "soal": "Voucher Makan Siang Bertingkat",
+                "kategori": "Logika Urutan Kondisi (if-elif)",
+                "kode": "if total >= 50000:\n    ...\nelif total >= 100000:",
+                "diagnosis": "Meletakkan syarat >= 50000 sebelum >= 100000 sehingga cabang 100000 tidak pernah tercapai.",
+                "rekomendasi": "Pengayaan TP.1–TP.3: Gunakan garis bilangan rentang syarat & lanjut ke soal List.",
+            },
+            {
+                "murid": "Bima Nugraha",
+                "tp": "TP.4",
+                "soal": "Diskon Jajan Kantin",
+                "kategori": "Sintaks Blok & Titik Dua (:)",
+                "kode": "if total > 50000\n    bayar = total * 0.9",
+                "diagnosis": "Lupa menuliskan tanda titik dua (:) di akhir pernyataan kondisi if.",
+                "rekomendasi": "Remedial TP.4: Latih membaca pesan SyntaxError di Detektif Bug.",
+            },
+        ]
+
+    if "hint_result" not in st.session_state:
+        st.session_state.hint_result = None
+    if "hint_unlocked_step" not in st.session_state:
+        st.session_state.hint_unlocked_step = 1
+    if "murid_code_draft" not in st.session_state:
+        st.session_state.murid_code_draft = (
+            'total = input("Masukkan total belanja: ")\n'
+            "if total > 50000\n"
+            "    diskon = total * 10\n"
+            "    bayar = total - diskon\n"
+            '    print("Total bayar:", bayar)\n'
+            "else:\n"
+            '    print("Total bayar:", total)'
+        )
+    if "class_summary_text" not in st.session_state:
+        st.session_state.class_summary_text = (
+            "Mayoritas murid (50%) mengalami miskonsepsi Tipe Data Input (`str` vs `int`/`float`) pada indikator "
+            "TP.2 dan kurang teliti membaca pesan `TypeError`/`SyntaxError` (TP.4). "
+            "Kelompok Remedial (Alya, Dimas, Bima): berikan latihan konversi tipe data dan 2 kasus Detektif Bug dasar. "
+            "Kelompok Pengayaan (Nadia & murid tuntas TP.1–TP.3): berikan tantangan pengolahan `list` nilai ujian."
+        )
+
+
+# ==============================================================================
+# 3. KLIEN GEMINI AI HELPER (DENGAN FALLBACK OFFLINE CERDAS)
+# ==============================================================================
+def get_gemini_client(user_api_key: str):
+    """Menginisialisasi klien Google GenAI jika API Key tersedia."""
+    effective_key = (user_api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
+    if not effective_key:
+        return None
+    try:
+        return genai.Client(api_key=effective_key)
+    except Exception:
+        return None
+
+
+def call_gemini_structured(client, prompt: str, system_instruction: str, response_schema: dict):
+    """Memanggil Gemini 2.5 Flash dengan output JSON terstruktur."""
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            response_schema=response_schema,
+            temperature=0.4,
+        ),
+    )
+    return json.loads(response.text)
+
+
+# ==============================================================================
+# 4. DATA KASUS DETEKTIF BUG (TP.4)
+# ==============================================================================
+BUG_CASES = [
+    {
+        "label": "Kasus #1: Kasir Kantin (TypeError & SyntaxError — TP.2/TP.4)",
+        "title": "Kasus #1: Kasir Kantin Gagal Menghitung Diskon",
+        "tp": "TP.2 & TP.4",
+        "story": (
+            "Raka menulis program untuk memberi diskon 10% jika belanja di atas Rp50.000. "
+            "Namun saat dijalankan dengan input 60000, Python memunculkan error dan perhitungan persentasenya juga keliru."
+        ),
+        "traceback": (
+            'File "investigasi_bug.py", line 2\n'
+            "    if total > 50000\n"
+            "                    ^\n"
+            "SyntaxError: expected ':'\n"
+            "(Catatan: Setelah ':' ditambahkan, muncul TypeError: '>' not supported between instances of 'str' and 'int')"
+        ),
+        "buggy_code": (
+            'total = input("Masukkan total belanja: ")\n'
+            "if total > 50000\n"
+            "    diskon = total * 10\n"
+            "    bayar = total - diskon\n"
+            '    print("Total bayar:", bayar)\n'
+            "else:\n"
+            '    print("Total bayar:", total)'
+        ),
+        "traces": [
+            {"Baris": "Baris 1", "Keadaan Variabel": 'total = "60000" (str)', "Status Alur": "Tipe data masih teks (str), bukan angka"},
+            {"Baris": "Baris 2", "Keadaan Variabel": 'if "60000" > 50000', "Status Alur": "Error: lupa ':' dan beda tipe data"},
+            {"Baris": "Baris 3", "Keadaan Variabel": "diskon = total * 10", "Status Alur": "Logika salah: 10% seharusnya * 0.10"},
+        ],
+        "validator": lambda code: (
+            bool(re.search(r"int\s*\(\s*input|float\s*\(\s*input", code))
+            and bool(re.search(r"if\s+.*50000\s*:", code))
+            and bool(re.search(r"0\.1|10\s*\/\s*100", code)),
+            "Luar biasa! Kamu berhasil memperbaiki 3 bug sekaligus: (1) menambahkan titik dua ':' pada header if, "
+            "(2) mengonversi input ke int/float, dan (3) memperbaiki rumus diskon 10% (0.10).",
+            "Belum sepenuhnya tepat. Periksa kembali: (1) tanda titik dua ':' setelah kondisi if, "
+            "(2) konversi int() atau float() pada input(), dan (3) rumus diskon 10% (gunakan 0.10, bukan * 10).",
+        ),
+    },
+    {
+        "label": "Kasus #2: Rata-rata & Nilai Tertinggi List (Logic Bug — TP.3/TP.4)",
+        "title": "Kasus #2: Rata-rata & Nilai Tertinggi List Nilai Ujian",
+        "tp": "TP.3 & TP.4",
+        "story": (
+            "Program ini bertujuan menghitung rata-rata dan nilai terbesar dari list nilai kelas. "
+            "Program berjalan tanpa crash, tetapi hasil rata-rata dan nilai terbesarnya selalu salah!"
+        ),
+        "traceback": (
+            "Tidak ada pesan crash (Logic Error / Silent Bug).\n"
+            "Input list: [70, 85, 90, 65]\n"
+            "Output Program: Rata-rata = 16.25, Terbesar = 0 (Seharusnya: Rata-rata = 77.5, Terbesar = 90)"
+        ),
+        "buggy_code": (
+            "nilai_kelas = [70, 85, 90, 65]\n"
+            "terbesar = 0\n"
+            "for n in nilai_kelas:\n"
+            "    total = 0\n"
+            "    total = total + n\n"
+            "    if n < terbesar:\n"
+            "        terbesar = n\n\n"
+            "rata_rata = total / len(nilai_kelas)\n"
+            'print("Rata-rata:", rata_rata)\n'
+            'print("Terbesar:", terbesar)'
+        ),
+        "traces": [
+            {"Baris": "Baris 4", "Keadaan Variabel": "total = 0 (di dalam loop)", "Status Alur": "Bug: total di-reset menjadi 0 setiap iterasi!"},
+            {"Baris": "Baris 6", "Keadaan Variabel": "if n < terbesar:", "Status Alur": "Bug: tanda '<' mencari nilai terkecil, bukan terbesar"},
+            {"Baris": "Baris 9", "Keadaan Variabel": "total = 65 (hanya elemen akhir)", "Status Alur": "65 / 4 = 16.25 (salah)"},
+        ],
+        "validator": lambda code: (
+            bool(re.search(r"total\s*=\s*0[\s\S]*for\s+n\s+in\s+nilai_kelas", code))
+            and not bool(re.search(r"for\s+n\s+in\s+nilai_kelas\s*:\s*\n\s+total\s*=\s*0", code))
+            and bool(re.search(r"if\s+n\s*>\s*terbesar|max\s*\(\s*nilai_kelas\s*\)", code)),
+            "Tepat sekali! Variabel akumulator 'total = 0' sudah diletakkan sebelum perulangan for dan operator perbandingan sudah menggunakan '>' untuk mencari nilai terbesar.",
+            "Belum tepat. Pastikan 'total = 0' diletakkan di luar (sebelum) loop for agar tidak ter-reset, dan gunakan operator '>' untuk mencari nilai terbesar.",
+        ),
+    },
+    {
+        "label": "Kasus #3: Perulangan Hitung Mundur (Infinite Loop — TP.2/TP.4)",
+        "title": "Kasus #3: Perulangan Hitung Mundur Roket Macet",
+        "tp": "TP.2 & TP.4",
+        "story": "Program hitung mundur dari 5 ke 1 terjebak dalam perulangan tanpa henti (infinite loop) saat dijalankan.",
+        "traceback": "Output Konsol:\n5\n5\n5\n... (Program macet / Time Limit Exceeded — Infinite Loop)",
+        "buggy_code": (
+            "hitungan = 5\n"
+            "while hitungan > 0:\n"
+            "    print(hitungan)\n"
+            "    hitungan = hitungan + 1\n"
+            'print("Meluncur!")'
+        ),
+        "traces": [
+            {"Baris": "Iterasi 1", "Keadaan Variabel": "hitungan = 5 (> 0 True)", "Status Alur": "Mencetak 5, lalu hitungan menjadi 6"},
+            {"Baris": "Iterasi 2", "Keadaan Variabel": "hitungan = 6 (> 0 True)", "Status Alur": "Mencetak 6, nilai makin menjauhi 0!"},
+            {"Baris": "Kesimpulan", "Keadaan Variabel": "Kondisi hitungan > 0 selalu True", "Status Alur": "Perlu pengurangan (- 1), bukan (+ 1)"},
+        ],
+        "validator": lambda code: (
+            bool(re.search(r"hitungan\s*=\s*hitungan\s*-\s*1|hitungan\s*-=\s*1", code)),
+            "Mantap! Dengan mengurangi variabel pencacah (hitungan -= 1), kondisi while hitungan > 0 akan berhenti tepat setelah angka 1.",
+            "Perulangan masih berjalan tanpa henti. Pastikan nilai 'hitungan' berkurang 1 setiap kali perulangan berjalan.",
+        ),
+    },
+]
+
+
+# ==============================================================================
+# 5. ANALISIS HEURISTIK OFFLINE (CADANGAN JIKA API KEY BELUM DIISI)
+# ==============================================================================
+def fallback_student_scaffolding(code: str, soal_judul: str):
+    """Memberikan petunjuk bertahap pedagogis tanpa bocoran jika berjalan tanpa API Key."""
+    if not re.search(r"int\s*\(|float\s*\(", code) and "input(" in code:
+        return {
+            "tahap1_arah_berpikir": (
+                "Coba perhatikan tipe data yang dihasilkan oleh fungsi `input()` di Python. "
+                "Apakah Python menganggapnya sebagai angka yang bisa dihitung atau sebagai teks?"
+            ),
+            "tahap2_lokasi_masalah": (
+                "Periksa baris saat kamu menerima `input(...)` lalu membandingkan atau mengalikannya dengan angka. "
+                "Di sanalah terjadi ketidaksesuaian tipe data (`str` vs `int`/`float`)."
+            ),
+            "tahap3_contoh_serupa_teks": "Perhatikan contoh konversi input angka pada kasus pengecekan batas usia berikut:",
+            "tahap3_contoh_serupa_kode": 'umur = int(input("Masukkan umur: "))\nif umur >= 17:\n    print("Boleh membuat KTP")',
+            "tp_terkait": "TP.2 & TP.4",
+            "kategori_miskonsepsi": "Tipe Data Input (str vs int)",
+            "diagnosis_singkat_guru": "Belum mengonversi string hasil input() menjadi tipe numerik sebelum operasi perbandingan/aritmatika.",
+            "rekomendasi_intervensi": "Remedial TP.2: Latih penggunaan int(input()) dan pengecekan type().",
+        }
+    if re.search(r"^\s*(if|elif|else|for|while)\b.*[^:\s]\s*$", code, re.MULTILINE):
+        return {
+            "tahap1_arah_berpikir": (
+                "Periksa aturan tata bahasa (sintaks) Python setiap kali kamu memulai sebuah blok kondisi atau perulangan. "
+                "Tanda baca apa yang wajib ada di ujung baris kepala blok?"
+            ),
+            "tahap2_lokasi_masalah": (
+                "Lihat bagian akhir baris pernyataan `if`, `elif`, `else`, `for`, atau `while` pada kodemu. "
+                "Python membutuhkan tanda titik dua (`:`) sebelum baris menjorok ke dalam."
+            ),
+            "tahap3_contoh_serupa_teks": "Perhatikan penulisan kepala blok kondisi pada contoh nilai kelulusan berikut:",
+            "tahap3_contoh_serupa_kode": 'nilai = 80\nif nilai >= 75:\n    print("Lulus")',
+            "tp_terkait": "TP.4",
+            "kategori_miskonsepsi": "Sintaks Blok & Titik Dua (:)",
+            "diagnosis_singkat_guru": "Lupa menambahkan tanda titik dua (:) di akhir baris pernyataan kontrol alur.",
+            "rekomendasi_intervensi": "Remedial TP.4: Latih membaca pesan SyntaxError di Detektif Bug.",
+        }
+    return {
+        "tahap1_arah_berpikir": (
+            f"Telusuri kembali alur algoritma untuk '{soal_judul}' dari input, proses perhitungan, hingga output. "
+            "Coba uji dengan 2 contoh angka berbeda secara manual (dry-run)."
+        ),
+        "tahap2_lokasi_masalah": (
+            "Periksa bagian rumus perhitungan dan operator perbandingan di dalam blok logika utamamu "
+            "untuk memastikan tidak ada kesalahan nilai batas atau rumus."
+        ),
+        "tahap3_contoh_serupa_teks": "Lihat pola penelusuran list dan percabangan sederhana berikut:",
+        "tahap3_contoh_serupa_kode": "data = [10, 25, 30]\ntotal = 0\nfor x in data:\n    if x >= 20:\n        total += x\nprint(total)",
+        "tp_terkait": "TP.2 & TP.3",
+        "kategori_miskonsepsi": "Logika Alur & Perhitungan",
+        "diagnosis_singkat_guru": "Perlu ketelitian pada tracing alur variabel dan pengujian kasus uji batas.",
+        "rekomendasi_intervensi": "Latihan Mandiri TP.2–TP.3 menggunakan tabel dry-run.",
+    }
+
+
+# ==============================================================================
+# 6. ANTARMUKA UTAMA STREAMLIT
+# ==============================================================================
+init_session_state()
+
+# Sidebar Konfigurasi & Peta TP
+with st.sidebar:
+    st.markdown("## 🧠 AlgoMentor")
+    st.caption("Asisten Guru & Pemandu Murid Python")
+
+    api_key_input = st.text_input(
+        "Gemini API Key (Opsional)",
+        type="password",
+        placeholder="AIzaSy...",
+        help="Masukkan Gemini API Key agar generasi soal, bimbingan bertahap, dan rangkuman kelas menggunakan AI secara penuh. Jika kosong, mode cadangan pedagogis tetap berjalan.",
+    )
+    gemini_client = get_gemini_client(api_key_input)
+    if gemini_client:
+        st.success("Status AI: Terhubung (Gemini 2.5 Flash)")
+    else:
+        st.info("Status AI: Mode Cadangan Lokal (Isi API Key untuk AI penuh)")
+
+    st.divider()
+    st.markdown("### 🎯 Peta Tujuan Pembelajaran")
+    st.markdown(
+        """
+        - **TP.1:** Algoritma (*pseudocode* / diagram alir: sekuensial, percabangan, perulangan).
+        - **TP.2:** Program Python terstruktur (`if-elif-else`, `for/while`, tipe data).
+        - **TP.3:** Pengolahan data `list` (jumlah, rata-rata, nilai terbesar).
+        - **TP.4:** *Debugging* dengan membaca pesan error & menelusuri alur eksekusi.
+        """
+    )
+
+st.title("AlgoMentor — Ekosistem Pembelajaran Python")
+st.caption("Mendukung Guru dalam Perancangan Asesmen Berjenjang & Mendorong Kemandirian Murid melalui Scaffolding Bertahap")
+
+# 5 Tab Fitur Utama Sesuai Rancangan
+tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    [
+        "1️⃣ Generator Latihan Berjenjang (TP.1–3)",
+        "2️⃣ Detektif Bug (TP.4)",
+        "3️⃣ Pemandu Petunjuk Bertahap",
+        "4️⃣ Rekap Miskonsepsi Kelas",
+        "5️⃣ Pustaka Materi & Panduan",
+    ]
+)
+
+# ==============================================================================
+# TAB 1: GENERATOR LATIHAN BERJENJANG (MODE GURU — TP.1 s.d. TP.3)
+# ==============================================================================
+with tab1:
+    col_ctrl, col_out = st.columns([4, 8], gap="large")
+
+    with col_ctrl:
+        st.subheader("Rancang Set Soal Berjenjang")
+        st.caption("Susun 3 tingkat kesulitan (Dasar, Menengah, Tantangan) lengkap dengan kunci & rubrik yang dapat disunting guru.")
+
+        tp_fokus = st.selectbox(
+            "Fokus Tujuan Pembelajaran (TP)",
+            [
+                "TP.1–TP.3 Terpadu (Algoritma, Python & List)",
+                "TP.1: Menyusun Algoritma (Pseudocode & Diagram Alir)",
+                "TP.2: Program Python Terstruktur (if-elif-else, loop)",
+                "TP.3: Pengolahan Data List (jumlah, rata-rata, max)",
+            ],
+        )
+        topik = st.selectbox(
+            "Topik Algoritma / Python",
+            [
+                "Percabangan (if-elif-else) (TP.2)",
+                "Sekuensial & Pseudocode Dasar (TP.1)",
+                "Perulangan (for & while loop) (TP.2)",
+                "Pengolahan Data List (Jumlah, Rata-rata, Max) (TP.3)",
+            ],
+        )
+        tingkat = st.selectbox(
+            "Tingkat Peserta Didik",
+            [
+                "Menengah (SMA / Fase E-F)",
+                "Pemula (SMP / Fase D)",
+                "Lanjut (Olimpiade / Mahasiswa)",
+            ],
+        )
+        konteks = st.text_input("Konteks Dunia Nyata", value="Kantin Sekolah & Kasir Digital")
+
+        if st.button("✨ Susun Set Soal dengan AI", type="primary", use_container_width=True):
+            if gemini_client:
+                with st.spinner("AI sedang merancang soal berjenjang, kunci jawaban, dan rubrik..."):
+                    sys_prompt = (
+                        "Anda adalah pakar kurikulum pemrograman Python dan pedagogi ilmu komputer di Indonesia. "
+                        "Susun 3 soal pemrograman Python berjenjang (Level 1 — Dasar, Level 2 — Menengah, Level 3 — Tantangan) "
+                        "dalam Bahasa Indonesia yang kontekstual dan selaras dengan TP.1 (pseudocode/algoritma), "
+                        "TP.2 (program Python terstruktur), dan TP.3 (pengolahan list: jumlah, rata-rata, max)."
+                    )
+                    usr_prompt = f"Fokus TP: {tp_fokus}\nTopik: {topik}\nTingkat: {tingkat}\nKonteks: {konteks}"
+                    schema = {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "level": {"type": "STRING"},
+                                "judul": {"type": "STRING"},
+                                "deskripsi": {"type": "STRING"},
+                                "kunci": {"type": "STRING"},
+                                "rubrik": {"type": "STRING"},
+                            },
+                            "required": ["level", "judul", "deskripsi", "kunci", "rubrik"],
+                        },
+                    }
+                    try:
+                        hasil = call_gemini_structured(gemini_client, usr_prompt, sys_prompt, schema)
+                        if hasil and len(hasil) >= 1:
+                            st.session_state.soal_set = hasil[:3]
+                            st.success("Set soal berjenjang berhasil disusun oleh AI!")
+                    except Exception as e:
+                        st.error(f"Gagal memanggil Gemini API: {e}")
+            else:
+                # Pembaruan kontekstual otomatis jika tanpa API Key
+                for item in st.session_state.soal_set:
+                    item["judul"] = f"{item['judul'].split('—')[0].strip()} — {konteks}"
+                st.info("Konteks soal diperbarui menggunakan templat lokal. Masukkan Gemini API Key di sidebar untuk generasi soal baru sepenuhnya.")
+
+        st.info(
+            "**Kendali Penuh Guru:** Sunting langsung narasi soal, kunci jawaban Python, maupun rubrik di panel kanan lalu klik tombol simpan."
+        )
+
+    with col_out:
+        st.subheader("Tinjau & Sunting Set Soal")
+        edited_soal = []
+        for idx, item in enumerate(st.session_state.soal_set):
+            with st.expander(f"**{item['level']}** — {item['judul']}", expanded=True):
+                new_judul = st.text_input("Judul Soal", value=item["judul"], key=f"soal_judul_{idx}")
+                new_desk = st.text_area("Narasi Soal (Untuk Murid)", value=item["deskripsi"], height=95, key=f"soal_desk_{idx}")
+                c_kunci, c_rubrik = st.columns(2)
+                with c_kunci:
+                    new_kunci = st.text_area("Kunci Jawaban Python (Guru)", value=item["kunci"], height=130, key=f"soal_kunci_{idx}")
+                with c_rubrik:
+                    new_rubrik = st.text_area("Rubrik Penilaian Singkat", value=item["rubrik"], height=130, key=f"soal_rubrik_{idx}")
+                edited_soal.append(
+                    {
+                        "level": item["level"],
+                        "judul": new_judul,
+                        "deskripsi": new_desk,
+                        "kunci": new_kunci,
+                        "rubrik": new_rubrik,
+                    }
+                )
+
+        if st.button("✅ Simpan & Terbitkan ke Lab Murid", type="primary"):
+            st.session_state.soal_set = edited_soal
+            st.toast("Perubahan soal, kunci, dan rubrik berhasil diterbitkan ke Tab 3 (Lab Murid)!")
+            st.success("Set soal berhasil disimpan dan aktif pada Pemandu Petunjuk Bertahap.")
+
+
+# ==============================================================================
+# TAB 2: DETEKTIF BUG (LATIHAN DEBUGGING & TRACING ALUR — TP.4)
+# ==============================================================================
+with tab2:
+    st.subheader("Detektif Bug: Bedah Kasus Kode Bermasalah (TP.4)")
+    st.caption("Baca pesan kesalahan Python, telusuri alur nilai variabel (dry-run), lalu perbaiki kode hingga lolos pengujian.")
+
+    case_labels = [c["label"] for c in BUG_CASES]
+    selected_case_label = st.selectbox("Pilih Kasus Investigasi Bug:", case_labels)
+    selected_case = next(c for c in BUG_CASES if c["label"] == selected_case_label)
+
+    col_bug_left, col_bug_right = st.columns([7, 5], gap="large")
+
+    with col_bug_left:
+        st.markdown(f"#### {selected_case['title']} `{selected_case['tp']}`")
+        st.write(selected_case["story"])
+
+        st.markdown("**Pesan Kesalahan Konsol Python (Traceback):**")
+        st.error(selected_case["traceback"])
+
+        bug_editor_key = f"bug_code_editor_{selected_case['title']}"
+        if bug_editor_key not in st.session_state:
+            st.session_state[bug_editor_key] = selected_case["buggy_code"]
+
+        user_fixed_code = st.text_area(
+            "Editor Perbaikan (`investigasi_bug.py`)",
+            height=220,
+            key=bug_editor_key,
+        )
+
+        b_col1, b_col2, b_col3 = st.columns(3)
+        with b_col1:
+            if st.button("🔄 Reset Kode Awal", use_container_width=True):
+                st.session_state[bug_editor_key] = selected_case["buggy_code"]
+                st.rerun()
+        with b_col2:
+            if st.button("🧭 Bawa ke Petunjuk Bertahap", use_container_width=True):
+                st.session_state.murid_code_draft = user_fixed_code
+                st.toast("Kode disalin ke Tab 3 (Pemandu Petunjuk Bertahap)!")
+                st.info("Kode sudah disalin. Silakan buka **Tab 3: Pemandu Petunjuk Bertahap** untuk meminta petunjuk.")
+        with b_col3:
+            verify_clicked = st.button("✔️ Uji & Verifikasi Perbaikan", type="primary", use_container_width=True)
+
+        if verify_clicked:
+            is_ok, ok_msg, fail_msg = selected_case["validator"](user_fixed_code)
+            if is_ok:
+                st.success(ok_msg)
+            else:
+                st.warning(fail_msg)
+
+    with col_bug_right:
+        st.markdown("#### 🔍 Tabel Penelusuran Alur Eksekusi (Dry-Run)")
+        st.caption("Amati bagaimana Python mengeksekusi baris demi baris sebelum bug diperbaiki:")
+        df_trace = pd.DataFrame(selected_case["traces"])
+        st.dataframe(df_trace, use_container_width=True, hide_index=True)
+
+        st.info(
+            "**Strategi Debugging TP.4:**\n"
+            "1. Baca baris terakhir pada *Traceback* terlebih dahulu untuk mengetahui jenis error.\n"
+            "2. Jika tidak ada error tetapi hasil salah (*Logic Error*), lacak nilai setiap variabel di tiap putaran loop."
+        )
+
+
+# ==============================================================================
+# TAB 3: PEMANDU PETUNJUK BERTAHAP (SCAFFOLDING TANPA BOCORAN JAWABAN)
+# ==============================================================================
+with tab3:
+    col_m_left, col_m_right = st.columns([7, 5], gap="large")
+
+    with col_m_left:
+        st.subheader("Lab Pemecahan Masalah Murid")
+        soal_options = [f"{s['level']}: {s['judul']}" for s in st.session_state.soal_set]
+        chosen_soal_idx = st.selectbox("Pilih Tantangan Aktif:", range(len(soal_options)), format_func=lambda i: soal_options[i])
+        active_soal = st.session_state.soal_set[chosen_soal_idx]
+
+        st.info(f"**{active_soal['judul']}**\n\n{active_soal['deskripsi']}")
+
+        murid_nama = st.text_input("Nama Murid:", value="Raka Pratama")
+        murid_code = st.text_area(
+            "Tempelkan atau tulis kode Python kamu di sini (`solusi_murid.py`):",
+            value=st.session_state.murid_code_draft,
+            height=230,
+        )
+        st.session_state.murid_code_draft = murid_code
+
+        st.caption("🛡️ **Mode Anti-Contek:** AI hanya memberikan arah berpikir, lokasi masalah, dan contoh analogi—bukan kode jawaban lengkap.")
+
+        if st.button("🧭 Minta Petunjuk Bertahap", type="primary", use_container_width=True):
+            if not murid_code.strip():
+                st.warning("Silakan tempelkan atau tulis kode Python terlebih dahulu.")
+            else:
+                st.session_state.hint_unlocked_step = 1
+                if gemini_client:
+                    with st.spinner("Menganalisis alur logika & sintaks kodemu..."):
+                        sys_prompt = (
+                            "Anda adalah AlgoMentor, tutor pemrograman Python Sokratik yang sabar. "
+                            "ATURAN KETAT: DILARANG KERAS memberikan jawaban lengkap atau memperbaiki seluruh kode murid. "
+                            "Berikan bimbingan 3 tahap: (1) arah berpikir/konsep tanpa menyebut baris, "
+                            "(2) lokasi bagian bermasalah tanpa kode pengganti langsung, "
+                            "(3) contoh mini pada konteks berbeda. "
+                            "Klasifikasikan juga kategori miskonsepsi dan rekomendasi tindak lanjut untuk guru."
+                        )
+                        usr_prompt = f"Soal: {active_soal['judul']}\nDeskripsi: {active_soal['deskripsi']}\n\nKode Murid:\n```python\n{murid_code}\n```"
+                        schema = {
+                            "type": "OBJECT",
+                            "properties": {
+                                "tahap1_arah_berpikir": {"type": "STRING"},
+                                "tahap2_lokasi_masalah": {"type": "STRING"},
+                                "tahap3_contoh_serupa_teks": {"type": "STRING"},
+                                "tahap3_contoh_serupa_kode": {"type": "STRING"},
+                                "tp_terkait": {"type": "STRING"},
+                                "kategori_miskonsepsi": {"type": "STRING"},
+                                "diagnosis_singkat_guru": {"type": "STRING"},
+                                "rekomendasi_intervensi": {"type": "STRING"},
+                            },
+                            "required": [
+                                "tahap1_arah_berpikir",
+                                "tahap2_lokasi_masalah",
+                                "tahap3_contoh_serupa_teks",
+                                "tahap3_contoh_serupa_kode",
+                                "tp_terkait",
+                                "kategori_miskonsepsi",
+                                "diagnosis_singkat_guru",
+                                "rekomendasi_intervensi",
+                            ],
+                        }
+                        try:
+                            res = call_gemini_structured(gemini_client, usr_prompt, sys_prompt, schema)
+                        except Exception:
+                            res = fallback_student_scaffolding(murid_code, active_soal["judul"])
+                else:
+                    res = fallback_student_scaffolding(murid_code, active_soal["judul"])
+
+                st.session_state.hint_result = res
+
+                # Catat otomatis ke rekap miskonsepsi guru jika bukan "Sudah Tepat"
+                if "sudah tepat" not in res["kategori_miskonsepsi"].lower():
+                    snippet = "\n".join(murid_code.splitlines()[:3])
+                    st.session_state.misconception_logs.insert(
+                        0,
+                        {
+                            "murid": murid_nama.strip() or "Murid Anonim",
+                            "tp": res["tp_terkait"],
+                            "soal": active_soal["judul"],
+                            "kategori": res["kategori_miskonsepsi"],
+                            "kode": snippet,
+                            "diagnosis": res["diagnosis_singkat_guru"],
+                            "rekomendasi": res["rekomendasi_intervensi"],
+                        },
+                    )
+
+    with col_m_right:
+        st.subheader("Bantuan Bertahap (3 Lapis)")
+        hint = st.session_state.hint_result
+
+        if not hint:
+            st.info(
+                "Tempelkan kode Python-mu di editor kiri lalu klik **'Minta Petunjuk Bertahap'**. "
+                "Petunjuk akan dibuka satu per satu agar kamu tetap berlatih berpikir mandiri."
+            )
+        else:
+            # Tahap 1: Selalu terbuka pertama kali
+            st.markdown("##### 1️⃣ Tahap 1: Arah Berpikir & Konsep")
+            st.success(hint["tahap1_arah_berpikir"])
+
+            # Tahap 2: Lokasi Bagian Bermasalah
+            st.markdown("##### 2️⃣ Tahap 2: Lokasi Bagian Bermasalah")
+            if st.session_state.hint_unlocked_step >= 2:
+                st.warning(hint["tahap2_lokasi_masalah"])
+            else:
+                st.caption("Coba periksa kodemu berdasarkan petunjuk pertama dulu. Jika masih buntu, buka lokasi spesifiknya.")
+                if st.button("🔓 Buka Petunjuk Tahap 2", key="btn_open_h2"):
+                    st.session_state.hint_unlocked_step = 2
+                    st.rerun()
+
+            # Tahap 3: Contoh Serupa (Analogi)
+            st.markdown("##### 3️⃣ Tahap 3: Contoh Kasus Serupa (Analogi)")
+            if st.session_state.hint_unlocked_step >= 3:
+                st.info(hint["tahap3_contoh_serupa_teks"])
+                st.code(hint["tahap3_contoh_serupa_kode"], language="python")
+            else:
+                st.caption("Menampilkan contoh mini pada konteks berbeda agar kamu dapat menerapkan polanya sendiri.")
+                if st.button("🔓 Buka Contoh Serupa (Tahap 3)", key="btn_open_h3"):
+                    st.session_state.hint_unlocked_step = 3
+                    st.rerun()
+
+            st.divider()
+            st.caption(f"📊 Pola terdeteksi untuk rekap guru: **{hint['kategori_miskonsepsi']}** (`{hint['tp_terkait']}`)")
+
+
+# ==============================================================================
+# TAB 4: REKAP MISKONSEPSI KELAS & INDIKATOR KETERCAPAIAN TP (GURU)
+# ==============================================================================
+with tab4:
+    st.subheader("Rekap Miskonsepsi Kelas, Indikator TP.1–TP.4 & Tindak Lanjut")
+    st.caption("Mengelompokkan kesalahan murid untuk mengukur ketercapaian TP dan menentukan kelompok Remedial maupun Pengayaan.")
+
+    # Metrik Ketercapaian TP.1 - TP.4
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("TP.1: Algoritma & Alir", "85% Tercapai", "Siap Pengayaan")
+    m2.metric("TP.2: Python Terstruktur", "62% Tercapai", "-Perlu Remedial", delta_color="inverse")
+    m3.metric("TP.3: Pengolahan List", "74% Tercapai", "Latihan Mandiri")
+    m4.metric("TP.4: Debugging & Trace", "58% Tercapai", "-Fokus Detektif Bug", delta_color="inverse")
+
+    st.markdown("#### 🤖 Ringkasan Eksekutif & Rencana Remedial / Pengayaan")
+    st.info(st.session_state.class_summary_text)
+
+    if st.button("✨ Perbarui Rangkuman & Rencana Remedial/Pengayaan"):
+        logs = st.session_state.misconception_logs
+        if gemini_client:
+            with st.spinner("Menyusun rangkuman diagnostik kelas..."):
+                log_text = "\n".join([f"- {l['murid']} [{l['tp']}]: [{l['kategori']}] {l['diagnosis']}" for l in logs])
+                sys_prompt = (
+                    "Anda adalah konsultan pedagogi ilmu komputer. Rangkum data miskonsepsi Python kelas menjadi "
+                    "1 paragraf padat (maksimal 5 kalimat) yang menyebut ketercapaian TP.1–TP.4 serta rekomendasi "
+                    "pembagian kelompok Remedial dan Pengayaan."
+                )
+                schema = {
+                    "type": "OBJECT",
+                    "properties": {"ringkasan": {"type": "STRING"}},
+                    "required": ["ringkasan"],
+                }
+                try:
+                    res = call_gemini_structured(gemini_client, log_text, sys_prompt, schema)
+                    st.session_state.class_summary_text = res["ringkasan"]
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Gagal memperbarui rangkuman: {e}")
+        else:
+            st.toast("Rangkuman diperbarui berdasarkan log terbaru kelas.")
+
+    st.divider()
+    st.markdown("#### 📊 Pengelompokan Berdasarkan Jenis Miskonsepsi")
+
+    df_logs = pd.DataFrame(st.session_state.misconception_logs)
+    if not df_logs.empty:
+        grouped = (
+            df_logs.groupby("kategori")
+            .agg(
+                Jumlah_Temuan=("murid", "count"),
+                Murid_Terdampak=("murid", lambda x: ", ".join(sorted(set(x)))),
+                Contoh_Diagnosis=("diagnosis", "first"),
+                Saran_Tindak_Lanjut=("rekomendasi", "first"),
+            )
+            .reset_index()
+            .sort_values(by="Jumlah_Temuan", ascending=False)
+        )
+        grouped["Persentase (%)"] = (grouped["Jumlah_Temuan"] / len(df_logs) * 100).round(1)
+
+        col_chart, col_cards = st.columns([5, 7], gap="large")
+        with col_chart:
+            st.bar_chart(grouped.set_index("kategori")["Jumlah_Temuan"])
+        with col_cards:
+            for _, row in grouped.iterrows():
+                with st.container(border=True):
+                    st.markdown(f"**{row['kategori']}** — `{row['Jumlah_Temuan']} temuan ({row['Persentase (%)']}%)`")
+                    st.caption(f"👥 Murid terdampak: {row['Murid_Terdampak']}")
+                    st.write(f"📌 **Pola:** {row['Contoh_Diagnosis']}")
+                    st.success(f"🎯 **Tindak Lanjut:** {row['Saran_Tindak_Lanjut']}")
+
+        st.markdown("#### 📋 Log Aktivitas & Diagnosis Murid Terbaru")
+        st.dataframe(
+            df_logs[["murid", "tp", "soal", "kategori", "diagnosis", "rekomendasi"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
+# ==============================================================================
+# TAB 5: PUSTAKA MATERI DAN PANDUAN SINGKAT (TP.1 - TP.4)
+# ==============================================================================
+with tab5:
+    st.subheader("Pustaka Materi Python & Panduan Singkat (TP.1–TP.4)")
+    st.caption("Lembar referensi mandiri bagi murid saat menyusun algoritma, menulis kode Python, mengolah list, dan melakukan debugging.")
+
+    p1, p2 = st.columns(2, gap="large")
+
+    with p1:
+        with st.container(border=True):
+            st.markdown("### 📘 TP.1 — Algoritma & Diagram Alir")
+            st.write(
+                "Sebelum menulis kode Python, pecah masalah menjadi 3 struktur dasar: "
+                "**Sekuensial** (berurutan), **Percabangan** (keputusan Ya/Tidak), dan **Perulangan** (aksi berulang)."
+            )
+            st.code(
+                "MULAI\n"
+                "  INPUT nilai_ujian\n"
+                "  JIKA nilai_ujian >= 75 MAKA\n"
+                '    TAMPILKAN "Tuntas"\n'
+                "  SELAIN ITU\n"
+                '    TAMPILKAN "Remedial"\n'
+                "  AKHIR JIKA\n"
+                "SELESAI",
+                language="text",
+            )
+            st.caption("**Simbol Diagram Alir:** Oval (Mulai/Selesai), Jajar Genjang (Input/Output), Persegi Panjang (Proses), Belah Ketupat (Keputusan).")
+
+        with st.container(border=True):
+            st.markdown("### 📊 TP.3 — Pengolahan Data List")
+            st.write(
+                "`list` menyimpan banyak data dalam satu variabel terurut (indeks mulai dari `0`). "
+                "Gunakan perulangan atau fungsi bawaan Python untuk mengolah jumlah, rata-rata, dan nilai terbesar."
+            )
+            st.code(
+                "nilai = [78, 85, 92, 80, 90]\n\n"
+                "total = sum(nilai)                # Jumlah seluruh elemen\n"
+                "rata_rata = total / len(nilai)    # Rata-rata data\n"
+                "terbesar = max(nilai)             # Nilai terbesar\n\n"
+                "# Pola manual dengan loop:\n"
+                "maks = nilai[0]\n"
+                "for n in nilai:\n"
+                "    if n > maks:\n"
+                "        maks = n",
+                language="python",
+            )
+
+    with p2:
+        with st.container(border=True):
+            st.markdown("### 🐍 TP.2 — Python Terstruktur")
+            st.write(
+                "Fungsi `input()` selalu menghasilkan teks (`str`). Ubah ke `int()` atau `float()` sebelum melakukan operasi hitung atau perbandingan angka."
+            )
+            st.code(
+                'skor = int(input("Skor: "))  # Konversi tipe data\n'
+                "if skor >= 90:\n"
+                '    predikat = "A"\n'
+                "elif skor >= 75:             # Urutkan dari besar ke kecil\n"
+                '    predikat = "B"\n'
+                "else:\n"
+                '    predikat = "C"\n\n'
+                "for i in range(1, 4):        # Mengulang 1, 2, 3\n"
+                '    print("Percobaan ke-", i)',
+                language="python",
+            )
+
+        with st.container(border=True):
+            st.markdown("### 🩺 TP.4 — Kamus Pesan Error & Strategi Debugging")
+            st.markdown(
+                """
+                - **`SyntaxError`:** Aturan penulisan salah (misal lupa titik dua `:` setelah `if/for/while`).
+                - **`IndentationError`:** Spasi menjorok ke dalam di bawah blok `:` tidak sejajar (gunakan 4 spasi).
+                - **`TypeError` / `ValueError`:** Tipe data tidak cocok (misal membandingkan `str` dengan `int`).
+                - **`Logic Error` (Hasil Salah Tanpa Crash):** Gunakan `print("cek:", variabel)` di dalam alur program untuk melacak perubahan nilai.
+                """
+            )
